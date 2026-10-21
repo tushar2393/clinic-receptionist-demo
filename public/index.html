@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI WhatsApp Receptionist for Clinics — Live demo</title>
+<meta name="description" content="Never miss a patient on WhatsApp again. An AI receptionist that answers, books and flags urgent cases 24×7.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>💬</text></svg>">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body class="landing">
+<header class="l-top">
+  <div class="logo"><span class="logo-i">💬</span> AI Clinic Receptionist <span class="muted">· live demo</span></div>
+  <div class="l-actions">
+    <span class="pill" id="pinInfo">Owner PIN: 1234</span>
+    <button class="btn sm ghost" id="reset">↺ Reset demo</button>
+  </div>
+</header>
+
+<section class="hero">
+  <div class="hero-text">
+    <div class="eyebrow">AI WhatsApp receptionist for clinics · Pune</div>
+    <h1>Never miss a patient on WhatsApp again.</h1>
+    <p class="lead">Answers fees, timings &amp; location in seconds, books appointments 24×7 in English and Hinglish, and flags emergencies to the doctor — so your front desk can focus on patients in the clinic.</p>
+    <ul class="points">
+      <li><b>⚡ Replies in seconds, 24×7</b> — even at 11 PM and on Sundays</li>
+      <li><b>📅 Books into your schedule</b> — no double-booking, reschedule &amp; cancel by phone number</li>
+      <li><b>🗣️ Hinglish ready</b> — “kal shaam ko appointment milega?”</li>
+      <li><b>🚨 Urgent cases flagged</b> — pain, swelling, bleeding go straight to you</li>
+    </ul>
+    <div class="cta">
+      <a class="btn primary" id="ctaChat" href="/chat">💬 Try as a patient</a>
+      <a class="btn ghost" id="ctaOwner" href="/owner">📋 See the owner view</a>
+    </div>
+    <div class="presets" id="presets"></div>
+    <div class="muted small" id="clinicKind"></div>
+  </div>
+  <aside class="qr-card">
+    <img id="qr" alt="QR code to open the patient chat" width="168" height="168">
+    <div class="qr-t">Scan to chat on your phone</div>
+    <div class="muted small mono" id="qrUrl"></div>
+    <div class="muted small" id="qrNote" hidden>Tip: on localhost the QR only works on the same Wi-Fi with your laptop's IP, or set PUBLIC_URL / deploy to Render.</div>
+  </aside>
+</section>
+
+<div class="tabs">
+  <button class="tab on" data-tab="chat">💬 Try as a patient</button>
+  <button class="tab" data-tab="owner">📋 See the owner view</button>
+</div>
+
+<section class="demo" id="demo" data-show="chat">
+  <div class="pane pane-chat">
+    <div class="pane-h"><span>Patient on WhatsApp</span><a id="openChat" href="/chat" target="_blank">Open full screen ↗</a></div>
+    <div class="phone"><div class="notch"></div><iframe id="chatFrame" title="Patient chat"></iframe></div>
+  </div>
+  <div class="pane pane-owner">
+    <div class="pane-h"><span>Clinic owner's dashboard <span class="muted">(updates live)</span></span><a id="openOwner" href="/owner" target="_blank">Open full screen ↗</a></div>
+    <div class="browser"><div class="browser-bar"><i></i><i></i><i></i><span id="clinicName">Clinic</span></div><iframe id="ownerFrame" title="Owner dashboard"></iframe></div>
+  </div>
+</section>
+
+<footer class="l-foot">
+  <span id="engineInfo"></span> · Prototype demo — not connected to a real WhatsApp number yet · Sample clinic and patients are fictional
+</footer>
+<script type="module" src="/js/client/landing.js"></script>
+</body>
+</html>

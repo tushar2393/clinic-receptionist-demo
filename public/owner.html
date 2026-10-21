@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Owner dashboard</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📋</text></svg>">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body class="owner">
+<section id="login" class="login" hidden>
+  <form id="loginForm" class="login-card">
+    <div class="login-ico">🔐</div>
+    <h1>Clinic owner login</h1>
+    <p class="muted">Enter your PIN to see appointments, enquiries and urgent cases.</p>
+    <input id="pin" type="password" inputmode="numeric" maxlength="12" placeholder="PIN" autocomplete="current-password" required>
+    <button class="btn primary wide">Open dashboard</button>
+    <div class="err" id="loginErr"></div>
+    <div class="muted small" id="pinHint"></div>
+  </form>
+</section>
+
+<div id="dash" hidden>
+  <header class="o-head">
+    <div class="o-brand">
+      <div class="o-avatar" id="ownerAvatar">🦷</div>
+      <div><div class="o-name" id="clinicName">Clinic</div><div class="muted small" id="openState"></div></div>
+    </div>
+    <div class="o-right">
+      <span class="live"><span class="dot pulse"></span><span id="updated">Live</span></span>
+      <a class="btn sm ghost hide-embed" id="chatLink" href="/chat" target="_blank">Patient chat ↗</a>
+      <button class="btn sm ghost hide-embed" id="logout">Log out</button>
+    </div>
+  </header>
+
+  <section class="stats" id="stats"></section>
+
+  <div class="grid">
+    <div class="col">
+      <section class="card c-today">
+        <h2 id="todayTitle">Today's appointments</h2>
+        <div id="today"></div>
+      </section>
+      <section class="card c-upcoming">
+        <h2>Upcoming</h2>
+        <div id="upcoming"></div>
+      </section>
+    </div>
+    <div class="col">
+      <section class="card urgent-card">
+        <h2>🚨 Urgent <span class="count red" id="urgentCount">0</span></h2>
+        <div id="urgent"></div>
+      </section>
+      <section class="card c-handoff">
+        <h2>🙋 Needs staff reply <span class="count" id="handoffCount">0</span></h2>
+        <div id="handoff"></div>
+      </section>
+      <section class="card c-enq">
+        <h2>💬 New enquiries <span class="muted small">— summarised by AI</span></h2>
+        <div id="enquiries"></div>
+      </section>
+    </div>
+  </div>
+</div>
+<script type="module" src="/js/client/owner.js"></script>
+</body>
+</html>

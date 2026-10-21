@@ -1,0 +1,27 @@
+# Render Blueprint: one free web service in Singapore (closest Render region to India).
+# Works out of the box with the JSON file store. Render's free disk is ephemeral, so data resets to the
+# seeded demo state whenever the service restarts or sleeps — which is fine (even handy) for demos.
+# For durable data, paste a Postgres URL (Neon / Supabase, Singapore or Mumbai region) into DATABASE_URL.
+services:
+  - type: web
+    name: clinic-receptionist-demo
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: CLINIC
+        value: dental # or "general" (City Care Clinic). Any page also accepts ?clinic=general
+      - key: OWNER_PIN
+        value: "1234" # demo default: shown on the landing page. Change it for a real clinic (then it is hidden).
+      - key: DATABASE_URL
+        sync: false # optional: Postgres connection string
+      - key: OPENAI_API_KEY
+        sync: false # optional: enables LLM replies (rule engine is used when empty)
+      - key: ANTHROPIC_API_KEY
+        sync: false # optional alternative to OpenAI
