@@ -70,10 +70,13 @@ src/server/
   engine/time.ts        IST date helpers (works on UTC servers)
   engine/llm.ts         optional OpenAI / Anthropic layer
   storage/              Store interface, JsonStore (default), PgStore (when DATABASE_URL is set)
-  channels/whatsapp.ts  /webhook/whatsapp stub (Meta verification + payload parsing, sending is a TODO)
+  channels/whatsapp.ts  real WhatsApp Cloud API: webhook verify + X-Hub-Signature-256, parsing, dedupe, Graph API send,
+                        mark-as-read, buttons/lists, coexistence echoes -> per-patient human takeover
   index.ts              Express API + static pages
 src/client/             chat.ts, owner.ts, landing.ts (compiled to public/js)
-scripts/test-conversations.mjs   end-to-end scripted conversations (67 checks)
+scripts/test-conversations.mjs   end-to-end scripted conversations (web chat + dashboard)
+scripts/test-whatsapp.mjs        WhatsApp Cloud API tests (mock Graph API; no network)
+scripts/run-tests.mjs            `npm test`: starts a throwaway server and runs both suites
 ```
 
 - **Rule engine (default, no API key needed).** It detects intents such as timings, fees (overall or per service), location, doctors,
@@ -96,23 +99,41 @@ scripts/test-conversations.mjs   end-to-end scripted conversations (67 checks)
   `action ∈ answer | book | reschedule | cancel | handoff | urgent`. The deterministic engine still runs booking, slots, cancel and
   reschedule, and urgent keywords are always checked by rules first. Any LLM error or timeout (8 s) falls back to the rule engine.
 
-### Adding real WhatsApp later
+### Real WhatsApp (Cloud API)
 
-`/webhook/whatsapp` already handles Meta's `GET` verification (`WHATSAPP_VERIFY_TOKEN`). It also parses inbound Cloud API messages
-and runs them through the same `ConversationEngine`. It only **logs** the replies today. See the TODO list in
-`src/server/channels/whatsapp.ts`: signature check, phone-number-id → clinic mapping, Graph API send, buttons/list messages,
-templates for reminders outside the 24-h window, and de-duplication.
+The same engine now answers on real WhatsApp when the `WHATSAPP_*` env vars are set. **Step-by-step guide: [SETUP-WHATSAPP.md](SETUP-WHATSAPP.md).**
+
+- `GET /webhook/whatsapp` answers Meta's verification (`hub.mode` / `hub.verify_token` / `hub.challenge`).
+- `POST /webhook/whatsapp` rejects anything without a valid `X-Hub-Signature-256` (HMAC of the raw body with `WHATSAPP_APP_SECRET`),
+  answers 200 at once and processes in the background, one patient at a time, de-duplicated by message id (Meta retries).
+- Text, button taps and list picks go to the engine, keyed per patient number; conversation state is persisted, so a restart
+  mid-booking is fine. The patient's WhatsApp number pre-fills the booking phone. Voice notes, photos without captions, stickers
+  and locations get a polite "please type" reply (English + Hinglish). Replies go out via `POST /{phone-number-id}/messages`
+  (Graph `WHATSAPP_GRAPH_VERSION`, default `v26.0`); quick replies become reply buttons (≤3) or a list message (≤10). Incoming
+  messages are marked read.
+- **Coexistence / human takeover:** when clinic staff reply from the WhatsApp Business app on the phone, Meta sends an
+  `smb_message_echoes` webhook. The bot then stays silent for that patient for `WHATSAPP_HUMAN_TAKEOVER_MINUTES` (default 30), still
+  logs their messages and still raises an **urgent** card if they describe an emergency. The owner dashboard has a
+  **📱 WhatsApp patients** card with "bot paused / resume bot" per patient; staff messages show up in the transcript.
+- When WhatsApp is live for a clinic, that clinic starts without fake demo data and "Reset demo" is blocked for it
+  (`SEED_DEMO_DATA=1` / `ALLOW_DEMO_RESET=1` override). The `/chat` simulator keeps working for every clinic.
+- Not done yet: appointment reminders (need an approved **utility template** because they go outside the 24-hour window), media
+  download, multiple clinics on one server (one `WHATSAPP_PHONE_NUMBER_ID` → one `CLINIC_ID`).
 
 ## Tests
 
 ```bash
-DATA_FILE=/tmp/crd-test.json PORT=3311 npm start      # separate data file: the test resets data
-BASE=http://localhost:3311 npm test
+npm run build
+npm test            # starts a throwaway server (temp data file, WhatsApp in dry-run) and runs both suites
 ```
 
-The test suite covers FAQs (English and Hinglish), full English and Hinglish bookings, an invalid phone, a slot conflict, a mid-booking FAQ,
-a closed Sunday, stop, reschedule, cancel, emergency (English and Hinglish), fallback handoff, owner auth and actions, stats, the general preset,
-the webhook stub and reset. All 67 checks pass with the JSON store and with Postgres.
+`test-conversations.mjs` covers FAQs (English and Hinglish), full English and Hinglish bookings, an invalid phone, a slot conflict, a
+mid-booking FAQ, a closed Sunday, stop, reschedule, cancel, emergency (English and Hinglish), fallback handoff, owner auth and actions,
+stats, the general preset, webhook signature enforcement and reset (68 checks). `test-whatsapp.mjs` covers config, signature validation,
+webhook verification, payload parsing (text, buttons, lists, captions, voice notes, echoes, statuses), outbound formatting, Graph API
+send + mark-read with a mock `fetch`, de-duplication, a full WhatsApp booking, state surviving a restart, echo → pause → auto-resume,
+owner pause/resume, urgent-while-paused, and the owner dashboard API on a running server (84 checks). You can still run the conversation
+suite against your own server: `DATA_FILE=/tmp/crd-test.json PORT=3311 npm start`, then `BASE=http://localhost:3311 npm run test:conversations`.
 
 ---
 
@@ -150,10 +171,11 @@ Or switch to **City Care Clinic** and type `bukhar hai, kal subah doctor milenge
 
 ## Caveats (prototype)
 
-- Not connected to WhatsApp yet. The web chat imitates it, and the webhook is a stub.
+- Real WhatsApp needs a Meta app + (for the clinic's existing number) coexistence onboarding — see SETUP-WHATSAPP.md.
 - One booking per 30-min slot per clinic (no per-doctor calendars, no slot capacity, no buffer times, no holidays).
 - The rule engine covers common phrasings, not everything. Unknown messages go to the staff queue by design.
 - The owner PIN is a demo-grade shared secret (no user accounts). Change `OWNER_PIN` for anything real, and add proper auth
   before storing real patient data. Plan for DPDP Act consent and data-retention before going live.
-- Chat sessions are kept in memory (6 h). A server restart forgets half-finished conversations, but saved bookings remain.
+- Conversation state is persisted (JSON file or Postgres) and expires after 6 h of silence. On Render's free plan without
+  `DATABASE_URL` the JSON file is wiped on every restart — use Postgres for a real clinic.
 - The Maps link and phone numbers in the presets are placeholders.

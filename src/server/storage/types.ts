@@ -21,7 +21,7 @@ export interface Appointment {
 }
 
 export interface ChatMessage {
-  from: "patient" | "bot";
+  from: "patient" | "bot" | "staff"; // "staff" = sent by clinic staff from the WhatsApp Business app (coexistence echo)
   text: string;
   at: string; // ISO UTC
 }
@@ -66,6 +66,24 @@ export interface SeedData {
   alerts: Alert[];
 }
 
+/** One WhatsApp patient (per clinic), keyed by their wa_id. Holds the human-takeover state. */
+export interface WaContact {
+  id: string; // `${clinicId}:${waId}`
+  clinicId: string;
+  waId: string; // international format without "+", e.g. 919876543210
+  name?: string | null; // WhatsApp profile name
+  enquiryId?: string | null;
+  /** While set and in the future, the bot stays silent for this patient (staff is replying from the phone app). */
+  pausedUntil?: string | null; // ISO UTC
+  pausedBy?: "staff_reply" | "owner" | null;
+  lastInboundAt?: string | null;
+  lastStaffAt?: string | null;
+  lastBotAt?: string | null;
+  lastMessage?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type BookResult = { ok: true; appointment: Appointment } | { ok: false; reason: "slot_taken" | "not_found" };
 
 /** Storage backend. Implemented by JsonStore (file, default) and PgStore (when DATABASE_URL is set). */
@@ -84,6 +102,14 @@ export interface Store {
   listAlerts(clinicId: string): Promise<Alert[]>;
   createAlert(a: Alert): Promise<void>;
   updateAlert(clinicId: string, id: string, patch: Partial<Alert>): Promise<Alert | null>;
+  /** Persisted engine conversation state (survives restarts). */
+  loadSession(clinicId: string, key: string): Promise<unknown | null>;
+  saveSession(clinicId: string, key: string, data: unknown): Promise<void>;
+  listWaContacts(clinicId: string): Promise<WaContact[]>;
+  getWaContact(clinicId: string, waId: string): Promise<WaContact | null>;
+  saveWaContact(c: WaContact): Promise<void>;
+  /** Records a processed webhook message id. Resolves true the first time an id is seen, false for duplicates. */
+  markProcessed(messageId: string): Promise<boolean>;
   /** Wipes one clinic's data and loads the given seed. */
   reset(clinicId: string, seed: SeedData): Promise<void>;
   close(): Promise<void>;

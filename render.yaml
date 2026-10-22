@@ -25,3 +25,20 @@ services:
         sync: false # optional: enables LLM replies (rule engine is used when empty)
       - key: ANTHROPIC_API_KEY
         sync: false # optional alternative to OpenAI
+      # ---- Real WhatsApp (Meta WhatsApp Cloud API). See SETUP-WHATSAPP.md. All optional: without them only the /chat demo runs.
+      - key: CLINIC_ID
+        value: dental # which clinic config in src/server/clinics.ts answers on WhatsApp
+      - key: WHATSAPP_TOKEN
+        sync: false # secret: System User permanent access token (or the 24h temporary token while testing)
+      - key: WHATSAPP_PHONE_NUMBER_ID
+        sync: false # from Meta App Dashboard > WhatsApp > API Setup (NOT the phone number itself)
+      - key: WHATSAPP_VERIFY_TOKEN
+        sync: false # secret: any random string; paste the same value into the Meta webhook "Verify token" box
+      - key: WHATSAPP_APP_SECRET
+        sync: false # secret: Meta App Dashboard > App settings > Basic > App secret (used to check X-Hub-Signature-256)
+      - key: WHATSAPP_GRAPH_VERSION
+        value: v26.0 # Graph API version used for sending
+      - key: WHATSAPP_HUMAN_TAKEOVER_MINUTES
+        value: "30" # bot stays quiet for a patient this long after staff reply from the WhatsApp Business app (0 = never)
+      - key: PUBLIC_URL
+        sync: false # optional: https://<your-app>.onrender.com

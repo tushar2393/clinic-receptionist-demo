@@ -1,5 +1,5 @@
 import pg from "pg";
-import type { Alert, Appointment, BookResult, Enquiry, SeedData, Store } from "./types.js";
+import type { Alert, Appointment, BookResult, Enquiry, SeedData, Store, WaContact } from "./types.js";
 import { nowIso } from "./types.js";
 
 type Kind = "appointment" | "enquiry" | "alert";
@@ -18,6 +18,23 @@ CREATE INDEX IF NOT EXISTS receptionist_records_clinic_kind_idx ON receptionist_
 CREATE UNIQUE INDEX IF NOT EXISTS receptionist_booked_slot_uq
   ON receptionist_records (clinic_id, (data->>'date'), (data->>'time'))
   WHERE kind = 'appointment' AND data->>'status' = 'booked';
+
+-- Engine conversation state + WhatsApp contacts (human-takeover state). Separate table so the CHECK above stays unchanged.
+CREATE TABLE IF NOT EXISTS receptionist_state (
+  kind       text NOT NULL CHECK (kind IN ('session', 'wa_contact')),
+  id         text NOT NULL,
+  clinic_id  text NOT NULL,
+  data       jsonb NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (kind, id)
+);
+CREATE INDEX IF NOT EXISTS receptionist_state_clinic_idx ON receptionist_state (clinic_id, kind);
+
+-- Webhook de-duplication (Meta retries deliveries). Old rows are pruned on startup.
+CREATE TABLE IF NOT EXISTS receptionist_processed_messages (
+  message_id   text PRIMARY KEY,
+  processed_at timestamptz NOT NULL DEFAULT now()
+);
 `;
 
 /** Postgres store (Neon, Supabase, Render Postgres...). Used when DATABASE_URL is set. */
@@ -33,6 +50,56 @@ export class PgStore implements Store {
 
   async init() {
     await this.pool.query(SCHEMA);
+    await this.pool.query("DELETE FROM receptionist_processed_messages WHERE processed_at < now() - interval '14 days'");
+    await this.pool.query("DELETE FROM receptionist_state WHERE kind = 'session' AND updated_at < now() - interval '7 days'");
+  }
+
+  private async putState(kind: "session" | "wa_contact", id: string, clinicId: string, data: unknown) {
+    await this.pool.query(
+      `INSERT INTO receptionist_state (kind, id, clinic_id, data, updated_at) VALUES ($1, $2, $3, $4, now())
+       ON CONFLICT (kind, id) DO UPDATE SET data = EXCLUDED.data, clinic_id = EXCLUDED.clinic_id, updated_at = now()`,
+      [kind, id, clinicId, JSON.stringify(data)],
+    );
+  }
+
+  async loadSession(clinicId: string, key: string) {
+    const { rows } = await this.pool.query<{ data: unknown }>(
+      "SELECT data FROM receptionist_state WHERE kind = 'session' AND id = $1 AND clinic_id = $2",
+      [key, clinicId],
+    );
+    return rows[0]?.data ?? null;
+  }
+
+  async saveSession(clinicId: string, key: string, data: unknown) {
+    await this.putState("session", key, clinicId, data);
+  }
+
+  async listWaContacts(clinicId: string) {
+    const { rows } = await this.pool.query<{ data: WaContact }>(
+      "SELECT data FROM receptionist_state WHERE kind = 'wa_contact' AND clinic_id = $1 ORDER BY updated_at DESC",
+      [clinicId],
+    );
+    return rows.map((r) => r.data);
+  }
+
+  async getWaContact(clinicId: string, waId: string) {
+    const { rows } = await this.pool.query<{ data: WaContact }>(
+      "SELECT data FROM receptionist_state WHERE kind = 'wa_contact' AND id = $1",
+      [`${clinicId}:${waId}`],
+    );
+    return rows[0]?.data ?? null;
+  }
+
+  async saveWaContact(c: WaContact) {
+    await this.putState("wa_contact", c.id, c.clinicId, c);
+  }
+
+  async markProcessed(messageId: string) {
+    const { rows } = await this.pool.query(
+      "INSERT INTO receptionist_processed_messages (message_id) VALUES ($1) ON CONFLICT (message_id) DO NOTHING RETURNING message_id",
+      [messageId],
+    );
+    return rows.length === 1;
   }
 
   private async list<T>(clinicId: string, kind: Kind): Promise<T[]> {
@@ -127,6 +194,7 @@ export class PgStore implements Store {
     try {
       await client.query("BEGIN");
       await client.query("DELETE FROM receptionist_records WHERE clinic_id = $1", [clinicId]);
+      await client.query("DELETE FROM receptionist_state WHERE clinic_id = $1", [clinicId]);
       for (const a of seed.appointments) await this.upsert("appointment", a, client);
       for (const e of seed.enquiries) await this.upsert("enquiry", e, client);
       for (const al of seed.alerts) await this.upsert("alert", al, client);

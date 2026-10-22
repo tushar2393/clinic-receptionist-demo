@@ -232,13 +232,20 @@ async function main() {
     check("City Care emergency -> 108", /108/.test(e) && /URGENT/.test(e), e);
   }
 
-  console.log("\n# WhatsApp webhook stub");
+  console.log("\n# WhatsApp webhook (signature required)");
   {
     const v = await fetch(`${BASE}/webhook/whatsapp?hub.mode=subscribe&hub.verify_token=wrong&hub.challenge=123`);
     check("verify rejects bad token", v.status === 403);
     const payload = { entry: [{ changes: [{ value: { contacts: [{ profile: { name: "Test" } }], messages: [{ from: "919800000000", id: "wamid.x", timestamp: String(Math.floor(Date.now() / 1000)), text: { body: "timings?" }, type: "text" }] } }] }] };
     const p = await fetch(`${BASE}/webhook/whatsapp`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
-    check("inbound webhook acknowledged 200", p.status === 200);
+    check("unsigned inbound webhook rejected (401/503)", p.status === 401 || p.status === 503, String(p.status));
+    if (process.env.WA_SECRET) {
+      const { createHmac } = await import("node:crypto");
+      const raw = JSON.stringify({ object: "whatsapp_business_account", ...payload });
+      const sig = "sha256=" + createHmac("sha256", process.env.WA_SECRET).update(raw).digest("hex");
+      const ok = await fetch(`${BASE}/webhook/whatsapp`, { method: "POST", headers: { "content-type": "application/json", "x-hub-signature-256": sig }, body: raw });
+      check("signed inbound webhook acknowledged 200", ok.status === 200);
+    }
   }
 
   console.log("\n# Reset restores seed");

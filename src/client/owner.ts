@@ -97,12 +97,26 @@ function render(d: any) {
   $("#handoff").innerHTML = (handoff.length ? handoff.map(alertRow).join("") : `<div class="empty">All questions answered ✅</div>`) +
     (resolved.length ? `<div class="resolved-h">Recently resolved</div>${resolved.map(alertRow).join("")}` : "");
 
+  // WhatsApp patients (real Cloud API conversations) + human-takeover toggle
+  const wa = d.whatsapp;
+  const waContacts = (wa?.contacts ?? []) as any[];
+  const waByUser = new Map(waContacts.map((c) => [c.waId, c]));
+  const showWa = Boolean(wa && wa.thisClinic && (wa.receiving || waContacts.length));
+  $("#waCard").hidden = !showWa;
+  if (showWa) {
+    $("#waMinutes").textContent = String(wa.takeoverMinutes);
+    $("#waState").innerHTML = wa.receiving && wa.sending ? `<span class="tag green">connected</span>` : wa.receiving ? `<span class="tag">dry-run: replies not sent</span>` : `<span class="tag grey">not connected</span>`;
+    $("#waList").innerHTML = waContacts.length ? waContacts.map(waRow).join("") : `<div class="empty">No WhatsApp messages yet — send "Hi" to the clinic number to test.</div>`;
+  }
+
   // Enquiries
   const allEnq = d.enquiries as any[];
   const shownEnq = showAllEnq ? allEnq : allEnq.slice(0, 8);
   $("#enquiries").innerHTML = shownEnq.map((e) => {
     const who = e.name ? esc(e.name) : e.phone ? phoneFmt(e.phone) : "New visitor";
+    const wc = e.channel === "whatsapp" ? waByUser.get(e.userId) : undefined;
     const tags = [
+      wc?.paused ? `<span class="tag amber">🧑‍⚕️ staff handling · bot paused</span>` : "",
       e.urgent ? `<span class="tag red">urgent</span>` : "",
       e.booked ? `<span class="tag green">booked</span>` : "",
       e.afterHours ? `<span class="tag night">🌙 after hours</span>` : "",
@@ -124,6 +138,22 @@ function render(d: any) {
   for (const e of d.enquiries) seen.add(e.id + e.updatedAt);
   firstLoad = false;
   $("#updated").textContent = `Live · updated ${new Date().toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", second: "2-digit", timeZone: "Asia/Kolkata" })}`;
+}
+
+const waPhone = (waId: string) => (/^91\d{10}$/.test(waId) ? `+91 ${waId.slice(2, 7)} ${waId.slice(7)}` : `+${waId}`);
+
+function waRow(c: any) {
+  const status = c.paused
+    ? `<span class="tag amber">⏸ Bot paused until ${istClock(c.pausedUntil)}${c.pausedBy === "staff_reply" ? " · staff replied from phone" : " · by you"}</span>`
+    : `<span class="tag green">🤖 Bot active</span>`;
+  const btn = c.paused
+    ? `<button class="btn sm ok" data-wa="resume" data-wa-id="${esc(c.waId)}">▶ Resume bot</button>`
+    : `<button class="btn sm ghost" data-wa="pause" data-wa-id="${esc(c.waId)}">⏸ Pause bot</button>`;
+  return `<div class="wa-row ${c.paused ? "paused" : ""}">
+    <div class="wa-main"><div class="enq-who">${c.name ? esc(c.name) : "WhatsApp patient"} <span class="muted small">· <a href="https://wa.me/${esc(c.waId)}" target="_blank" rel="noopener">${waPhone(c.waId)}</a></span></div>
+      <div class="muted small">${c.lastMessage ? `“${esc(String(c.lastMessage).slice(0, 90))}”` : ""} ${c.lastInboundAt ? `· ${ago(c.lastInboundAt)}` : ""}</div>
+      <div>${status}</div></div>
+    <div class="acts">${btn}</div></div>`;
 }
 
 function apptRow(a: any, actions: boolean) {
@@ -155,6 +185,13 @@ document.addEventListener("click", async (e) => {
   if (act) {
     act.setAttribute("disabled", "");
     await api(withClinic(`/api/owner/appointments/${act.dataset.id}`, clinic), { method: "POST", pin, body: JSON.stringify({ status: act.dataset.act }) }).catch((err) => alert(err.message));
+    return load();
+  }
+  const wb = t.closest<HTMLElement>("[data-wa]");
+  if (wb) {
+    wb.setAttribute("disabled", "");
+    const action = wb.dataset.wa === "resume" ? "resume" : "pause";
+    await api(withClinic(`/api/owner/whatsapp/${encodeURIComponent(wb.dataset.waId!)}/${action}`, clinic), { method: "POST", pin, body: JSON.stringify(action === "pause" ? { minutes: 24 * 60 } : {}) }).catch((err) => alert(err.message));
     return load();
   }
   const al = t.closest<HTMLElement>("[data-alert]");

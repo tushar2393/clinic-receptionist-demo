@@ -10,7 +10,7 @@ import { nowIso } from "./storage/types.js";
 import { RuleEngine } from "./engine/engine.js";
 import { llmProvider } from "./engine/llm.js";
 import { buildSeed } from "./seed.js";
-import { whatsappRouter } from "./channels/whatsapp.js";
+import { WhatsAppChannel, canReceive, canSend, loadWhatsAppConfig, whatsappRouter } from "./channels/whatsapp.js";
 import { qrSvg } from "./qr.js";
 import { localNow, isOpenNow } from "./engine/time.js";
 
@@ -24,6 +24,14 @@ const PUBLIC_URL = (process.env.PUBLIC_URL ?? "").trim().replace(/\/$/, "");
 
 const store: Store = DATABASE_URL ? new PgStore(DATABASE_URL) : new JsonStore(DATA_FILE);
 const engine = new RuleEngine(store);
+const waConfig = loadWhatsAppConfig();
+const whatsapp = new WhatsAppChannel({ engine, store, config: waConfig });
+/** WhatsApp is "live" once Meta can reach us (app secret) and we can reply (token + phone number id). */
+const WA_LIVE = canReceive(waConfig) && canSend(waConfig);
+const flag = (k: string) => ["1", "true", "yes"].includes((process.env[k] ?? "").trim().toLowerCase());
+// A real clinic on WhatsApp should not get fake demo patients or a "Reset demo" button that wipes real bookings.
+const SEED_DEMO = (id: string) => !(WA_LIVE && id === waConfig.clinicId) || flag("SEED_DEMO_DATA");
+const RESET_ALLOWED = (id: string) => !(WA_LIVE && id === waConfig.clinicId) || flag("ALLOW_DEMO_RESET");
 const app = express();
 app.disable("x-powered-by");
 app.set("trust proxy", true);
@@ -34,6 +42,8 @@ app.use((_req, res, next) => {
   res.setHeader("X-Frame-Options", "SAMEORIGIN"); // landing page embeds chat + owner view
   next();
 });
+// WhatsApp webhook goes BEFORE express.json(): the signature check needs the raw body.
+app.use("/webhook/whatsapp", whatsappRouter(whatsapp));
 app.use(express.json({ limit: "50kb" }));
 
 // ---- tiny in-memory rate limiter ----
@@ -60,11 +70,21 @@ setInterval(() => {
 const clinicOf = (req: Request) => getClinic(req.query.clinic ?? req.body?.clinic);
 
 async function ensureSeeded(clinicId: string) {
-  if (!(await store.hasData(clinicId))) await store.reset(clinicId, buildSeed(getClinic(clinicId)));
+  if (SEED_DEMO(clinicId) && !(await store.hasData(clinicId))) await store.reset(clinicId, buildSeed(getClinic(clinicId)));
 }
 
+const waStatus = () => ({
+  clinicId: waConfig.clinicId,
+  receiving: canReceive(waConfig), // app secret set -> signed webhooks accepted
+  sending: canSend(waConfig), // token + phone number id set -> real replies (else dry-run logs)
+  verifyTokenSet: Boolean(waConfig.verifyToken),
+  graphVersion: waConfig.graphVersion,
+  takeoverMinutes: waConfig.takeoverMinutes,
+});
+
 // ---- health & config ----
-const health = (_req: Request, res: Response) => res.json({ ok: true, storage: store.kind, llm: llmProvider()?.name ?? null });
+const health = (_req: Request, res: Response) =>
+  res.json({ ok: true, storage: store.kind, llm: llmProvider()?.name ?? null, whatsapp: { live: WA_LIVE, receiving: canReceive(waConfig), sending: canSend(waConfig), clinic: waConfig.clinicId } });
 app.get("/healthz", health);
 app.get("/api/health", health);
 
@@ -127,8 +147,6 @@ app.post("/api/chat", rateLimit(240, 60_000), rateLimit(30, 60_000, (req) => `si
   }
 });
 
-// ---- WhatsApp Cloud API webhook (stub) ----
-app.use("/webhook/whatsapp", whatsappRouter(engine));
 
 // ---- owner dashboard API (PIN protected) ----
 function pinOk(given: string): boolean {
@@ -153,7 +171,9 @@ app.get("/api/owner/summary", requireOwner, async (req, res, next) => {
     const clinic = clinicOf(req);
     await ensureSeeded(clinic.id);
     const now = localNow();
-    const [appts, enquiries, alerts] = await Promise.all([store.listAppointments(clinic.id), store.listEnquiries(clinic.id), store.listAlerts(clinic.id)]);
+    const [appts, enquiries, alerts, waContacts] = await Promise.all([
+      store.listAppointments(clinic.id), store.listEnquiries(clinic.id), store.listAlerts(clinic.id), store.listWaContacts(clinic.id),
+    ]);
     const byTime = (a: { date: string; time: string }, b: { date: string; time: string }) => (a.date + a.time).localeCompare(b.date + b.time);
     const weekAgo = Date.now() - 7 * 86_400_000;
     const recentEnq = enquiries.filter((e) => Date.parse(e.createdAt) >= weekAgo);
@@ -173,6 +193,15 @@ app.get("/api/owner/summary", requireOwner, async (req, res, next) => {
       upcomingAppointments: appts.filter((a) => a.date > now.date && a.status === "booked").sort(byTime).slice(0, 30),
       enquiries: enquiries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 30),
       alerts: alerts.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+      whatsapp: {
+        ...waStatus(),
+        thisClinic: clinic.id === waConfig.clinicId,
+        resetAllowed: RESET_ALLOWED(clinic.id),
+        contacts: waContacts
+          .sort((a, b) => (b.lastInboundAt ?? b.updatedAt).localeCompare(a.lastInboundAt ?? a.updatedAt))
+          .slice(0, 50)
+          .map((c) => ({ ...c, paused: whatsapp.isPaused(c) })),
+      },
     });
   } catch (err) {
     next(err);
@@ -203,10 +232,35 @@ app.post("/api/owner/alerts/:id", requireOwner, async (req, res, next) => {
   }
 });
 
+// Human takeover toggle per WhatsApp patient: pause the bot (staff is replying from the phone) or resume it.
+const WA_ID = /^[0-9A-Za-z._-]{5,40}$/;
+app.post("/api/owner/whatsapp/:waId/pause", requireOwner, async (req, res, next) => {
+  try {
+    const waId = String(req.params.waId);
+    if (!WA_ID.test(waId)) return void res.status(400).json({ error: "Bad WhatsApp id" });
+    if (clinicOf(req).id !== waConfig.clinicId) return void res.status(400).json({ error: "WhatsApp is connected to another clinic" });
+    const minutes = Math.min(7 * 24 * 60, Math.max(1, Number(req.body?.minutes) || 24 * 60));
+    res.json({ ok: true, contact: await whatsapp.pause(waId, minutes, "owner") });
+  } catch (err) {
+    next(err);
+  }
+});
+app.post("/api/owner/whatsapp/:waId/resume", requireOwner, async (req, res, next) => {
+  try {
+    const waId = String(req.params.waId);
+    if (!WA_ID.test(waId)) return void res.status(400).json({ error: "Bad WhatsApp id" });
+    if (clinicOf(req).id !== waConfig.clinicId) return void res.status(400).json({ error: "WhatsApp is connected to another clinic" });
+    res.json({ ok: true, contact: await whatsapp.resume(waId) });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // "Reset demo": reload fresh sample data for one clinic (or all with ?clinic=all).
 app.post("/api/demo/reset", rateLimit(10, 60_000), requireOwner, async (req, res, next) => {
   try {
-    const ids = req.query.clinic === "all" || req.body?.clinic === "all" ? Object.keys(CLINICS) : [clinicOf(req).id];
+    const ids = (req.query.clinic === "all" || req.body?.clinic === "all" ? Object.keys(CLINICS) : [clinicOf(req).id]).filter(RESET_ALLOWED);
+    if (!ids.length) return void res.status(403).json({ error: "Reset is disabled for the clinic connected to real WhatsApp (set ALLOW_DEMO_RESET=1 to override)." });
     for (const id of ids) {
       await store.reset(id, buildSeed(getClinic(id)));
       engine.resetSessions(id);
@@ -241,12 +295,13 @@ if (store.kind === "json" && process.env.RENDER) {
 const server = app.listen(PORT, "0.0.0.0", () => {
   const llm = llmProvider();
   console.log(`Clinic receptionist demo on http://localhost:${PORT}  (default clinic: ${DEFAULT_CLINIC_ID})`);
+  console.log(`WhatsApp: ${WA_LIVE ? `LIVE for clinic "${waConfig.clinicId}" (Graph ${waConfig.graphVersion}, human takeover ${waConfig.takeoverMinutes} min)` : canReceive(waConfig) ? "webhooks accepted, DRY-RUN replies (set WHATSAPP_TOKEN + WHATSAPP_PHONE_NUMBER_ID)" : "not configured (demo /chat only)"}`);
   console.log(`Storage: ${store.kind === "postgres" ? "Postgres (DATABASE_URL)" : `JSON file ${DATA_FILE}`} | Replies: ${llm ? `LLM (${llm.name}, ${llm.model}) + rule engine` : "built-in rule engine (no LLM key)"} | Owner PIN: ${OWNER_PIN === DEFAULT_PIN ? "1234 (demo default)" : "custom"}`);
 });
 
 for (const sig of ["SIGTERM", "SIGINT"] as const) {
   process.once(sig, () => {
-    server.close(() => void store.close().finally(() => process.exit(0)));
+    server.close(() => void whatsapp.drain().then(() => store.close()).finally(() => process.exit(0)));
     setTimeout(() => process.exit(0), 5000).unref();
   });
 }

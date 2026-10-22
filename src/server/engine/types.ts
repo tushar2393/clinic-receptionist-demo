@@ -8,6 +8,19 @@ export interface InboundMessage {
   text: string;
   at?: Date;
   profileName?: string; // WhatsApp profile name, when available
+  phoneHint?: string; // 10-digit Indian mobile derived from the WhatsApp number (pre-fills bookings)
+}
+
+/** A message to log in the conversation without generating a bot reply. */
+export interface RecordedMessage {
+  channel: string;
+  clinicId: string;
+  userId: string;
+  from: "patient" | "staff" | "bot";
+  text: string;
+  at?: Date;
+  profileName?: string;
+  phoneHint?: string;
 }
 
 export interface OutboundMessage {
@@ -20,6 +33,10 @@ export interface ConversationEngine {
   start(clinicId: string, channel: string, userId: string): Promise<OutboundMessage[]>;
   /** Handle one inbound patient message and return the replies to send back. */
   handle(msg: InboundMessage): Promise<OutboundMessage[]>;
+  /** Log a patient/staff message without replying (human takeover, coexistence echoes). */
+  record(msg: RecordedMessage): Promise<{ enquiryId: string }>;
+  /** The owner-dashboard enquiry id and detected language for this conversation. */
+  conversationInfo(clinicId: string, channel: string, userId: string): Promise<{ enquiryId: string | null; lang: "en" | "hi" }>;
   /** Forget in-memory conversation state (used by "Reset demo"). */
   resetSessions(clinicId?: string): void;
 }

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { getClinic, type ClinicConfig, type Service } from "../clinics.js";
 import type { Alert, Appointment, Enquiry, Lang, Store } from "../storage/types.js";
 import { nowIso } from "../storage/types.js";
-import type { ConversationEngine, InboundMessage, OutboundMessage } from "./types.js";
+import type { ConversationEngine, InboundMessage, OutboundMessage, RecordedMessage } from "./types.js";
 import {
   FAQ_INTENTS, detectIntents, detectLang, extractDate, extractName, extractPeriod, extractPhone, extractService, extractTime,
   fmtPhone, hasAny, normalize, type Intent, type Period,
@@ -80,30 +80,93 @@ export class RuleEngine implements ConversationEngine {
     for (const [k, s] of this.sessions) if (!clinicId || s.clinicId === clinicId) this.sessions.delete(k);
   }
 
-  private session(clinicId: string, channel: string, userId: string): Session {
+  /** In-memory cache backed by the store, so a conversation survives restarts / redeploys. */
+  private async session(clinicId: string, channel: string, userId: string): Promise<Session> {
     const key = `${clinicId}:${channel}:${userId}`;
     const nowMs = Date.now();
     for (const [k, s] of this.sessions) if (nowMs - s.lastActive > SESSION_TTL_MS) this.sessions.delete(k);
     let s = this.sessions.get(key);
     if (!s) {
-      s = { key, clinicId, channel, userId, lang: "en", enquiryId: null, flow: null, events: [], intents: [], lastActive: nowMs, history: [] };
+      const saved = (await this.store.loadSession(clinicId, key).catch((err) => {
+        console.error("Could not load session", err);
+        return null;
+      })) as Session | null;
+      if (saved && typeof saved === "object" && saved.key === key && nowMs - Number(saved.lastActive) <= SESSION_TTL_MS) s = saved;
+      else s = { key, clinicId, channel, userId, lang: "en", enquiryId: null, flow: null, events: [], intents: [], lastActive: nowMs, history: [] };
       this.sessions.set(key, s);
     }
     s.lastActive = nowMs;
     return s;
   }
 
+  async conversationInfo(clinicId: string, channel: string, userId: string) {
+    const s = await this.session(getClinic(clinicId).id, channel, userId);
+    return { enquiryId: s.enquiryId, lang: s.lang };
+  }
+
+  private async persist(s: Session) {
+    await this.store.saveSession(s.clinicId, s.key, s).catch((err) => console.error("Could not save session", err));
+  }
+
+  /**
+   * Log a message into the patient's conversation WITHOUT producing a bot reply: a patient message that arrived
+   * while a human has taken over, or a message clinic staff sent from the WhatsApp Business app (coexistence echo).
+   */
+  async record(msg: RecordedMessage): Promise<{ enquiryId: string }> {
+    const clinic = getClinic(msg.clinicId);
+    const s = await this.session(clinic.id, msg.channel, msg.userId);
+    const at = msg.at ?? new Date();
+    const iso = at.toISOString();
+    if (msg.profileName && !s.name) s.name = msg.profileName;
+    if (msg.phoneHint && !s.phone) s.phone = msg.phoneHint;
+    let e: Enquiry | null = s.enquiryId ? await this.store.getEnquiry(clinic.id, s.enquiryId) : null;
+    if (!e) {
+      e = {
+        id: s.enquiryId ?? randomUUID(), clinicId: clinic.id, channel: s.channel, userId: s.userId, name: s.name ?? null, phone: s.phone ?? null, lang: s.lang,
+        intents: [], summary: "", urgent: false, afterHours: false, handoff: false, booked: false, messageCount: 0, lastMessage: "",
+        transcript: [], createdAt: iso, updatedAt: iso,
+      };
+      s.enquiryId = e.id;
+    }
+    const text = String(msg.text ?? "").slice(0, 1000);
+    e.transcript.push({ from: msg.from, text, at: iso });
+    if (e.transcript.length > MAX_TRANSCRIPT) e.transcript.splice(0, e.transcript.length - MAX_TRANSCRIPT);
+    if (msg.from === "patient") {
+      e.messageCount += 1;
+      e.lastMessage = text.slice(0, 200);
+      s.history.push({ role: "user", content: text });
+    } else if (msg.from === "bot") {
+      s.history.push({ role: "assistant", content: text });
+    } else {
+      // Keep the bot aware of what staff told the patient, so it doesn't contradict them after resuming.
+      s.history.push({ role: "assistant", content: `[Clinic staff replied personally] ${text}` });
+      if (!s.intents.includes("staff replied")) s.intents.push("staff replied");
+      e.intents = [...s.intents];
+      if (!e.summary.includes("Staff replied")) e.summary = [e.summary, "Staff replied from phone"].filter(Boolean).join(" · ");
+    }
+    if (s.history.length > 16) s.history.splice(0, s.history.length - 16);
+    e.name = s.name ?? e.name ?? null;
+    e.phone = s.phone ?? e.phone ?? null;
+    e.afterHours = e.afterHours || (msg.from === "patient" && !isOpenNow(clinic, localNow(at)));
+    e.updatedAt = iso;
+    await this.store.saveEnquiry(e);
+    await this.persist(s);
+    return { enquiryId: e.id };
+  }
+
   async start(clinicId: string, channel: string, userId: string): Promise<OutboundMessage[]> {
     const clinic = getClinic(clinicId);
-    const s = this.session(clinic.id, channel, userId);
+    const s = await this.session(clinic.id, channel, userId);
     const w = this.welcome(clinic, localNow(), s.lang);
     if (!s.history.length) s.history.push({ role: "assistant", content: w.text });
+    await this.persist(s);
     return [w];
   }
 
   async handle(msg: InboundMessage): Promise<OutboundMessage[]> {
     const clinic = getClinic(msg.clinicId);
-    const s = this.session(clinic.id, msg.channel, msg.userId);
+    const s = await this.session(clinic.id, msg.channel, msg.userId);
+    if (msg.phoneHint && !s.phone) s.phone = msg.phoneHint; // WhatsApp: we already know the patient's number
     const text = String(msg.text ?? "").slice(0, 1000).trim();
     const at = msg.at ?? new Date();
     const now = localNow(at);
@@ -132,6 +195,7 @@ export class RuleEngine implements ConversationEngine {
     s.history.push({ role: "user", content: text }, { role: "assistant", content: out.map((o) => o.text).join("\n") });
     if (s.history.length > 16) s.history.splice(0, s.history.length - 16);
     await this.saveEnquiry(ctx, at, out);
+    await this.persist(s);
     return out;
   }
 

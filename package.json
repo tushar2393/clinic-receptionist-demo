@@ -14,7 +14,9 @@
     "start": "node dist/server/index.js",
     "dev": "npm run build && node dist/server/index.js",
     "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.client.json --noEmit",
-    "test": "node scripts/test-conversations.mjs"
+    "test": "node scripts/run-tests.mjs",
+    "test:conversations": "node scripts/test-conversations.mjs",
+    "test:whatsapp": "node scripts/test-whatsapp.mjs"
   },
   "dependencies": {
     "express": "^4.21.2",
