@@ -2,6 +2,8 @@
 
 **“Never miss a patient on WhatsApp again.”**
 
+**Watch the 64-second end-to-end demo:** [docs/clinic-receptionist-demo.mp4](docs/clinic-receptionist-demo.mp4)
+
 A demo-ready prototype for small clinics in Pune: a WhatsApp-style patient chat that answers FAQs, books /
 reschedules / cancels appointments in English and Hinglish, flags emergencies, and hands unknown questions to
 staff, plus a live owner dashboard. It ships with two fictional clinics:
